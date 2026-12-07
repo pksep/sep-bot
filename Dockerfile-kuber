@@ -13,8 +13,8 @@ COPY rust/src ./src
 COPY rust/vendor ./vendor
 COPY rust/migrations ./migrations
 RUN --mount=type=cache,id=sepbot-rust-registry,target=/usr/local/cargo/registry \
-    --mount=type=cache,id=sepbot-rust-release,target=/build/target \
-    cargo build --locked --release -j 2 && cp target/release/sep-bot /usr/local/bin/sep-bot
+    --mount=type=cache,id=sepbot-rust-release,target=/build/target,sharing=locked \
+    cargo clean --release -p sep-bot && cargo build --locked --release -j 2 && cp target/release/sep-bot /usr/local/bin/sep-bot
 
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
