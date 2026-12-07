@@ -20,12 +20,11 @@
 
 ## Стек
 
-NestJS 10 · `@golevelup/nestjs-rabbitmq` · Sequelize + PostgreSQL · BullMQ + Redis (доставка webhook) ·
-pm2 (прод). **Пакетный менеджер и рантайм — `bun`** (НЕ npm/pnpm/yarn). Локфайл — `bun.lock`.
+Рабочий образ запускает один процесс Rust. Он принимает запросы ботов, обменивается сообщениями с чат-сервером через RabbitMQ и доставляет уведомления из очереди Redis. Исходная реализация на Node.js и её тесты доступны для проверки совместимости.
 
 ## Требования
 
-- **bun** (`curl -fsSL https://bun.sh/install | bash`), Node 20
+- Для сборки сервера нужен Rust и Cargo. Для исходных тестов нужны Node.js и зависимости из `bun.lock`.
 - **PostgreSQL** — отдельная БД для sep-bot (таблицы `bots`, `updates`)
 - **RabbitMQ** — тот же брокер, что у chat_server (обязательно)
 - **Redis** — для очереди доставки webhook
@@ -47,58 +46,43 @@ pm2 (прод). **Пакетный менеджер и рантайм — `bun`*
 | `JWT_SECRET` | Проверка JWT владельца бота (для `BotsController`); обычно общий с chat_server |
 | `BOT_TOKEN_ENCRYPTION_KEY` | 32 байта в hex (AES-256-GCM для шифрования api-токенов ботов) |
 | `MINIO_DISABLED` | `true` — s3 не нужен (presigned-URL выдаёт chat_server по RPC) |
-| `INSTANCE_NAME` | Профиль pm2 из `ecosystem.config.js` (`instance1` и т.д.) |
 | `RUN_DB_SETUP` | ⚠️ `true` — **пересоздаёт БД** при старте (см. ниже). В проде держать `false` |
 | `INIT_SEP` | Сидирование при первом старте |
 
-## Локальный запуск (bun)
+## Локальный запуск
+
+Из корня репозитория поднимите зависимости и заполните `env/.development.env` по примеру из `env/`.
 
 ```bash
-# 1) зависимости (postgres + rabbitmq + redis)
-docker compose up -d                     # или свой compose
-
-# 2) env
-cp env/.development.env.example env/.development.env   # поправить под себя
-
-# 3) установка и запуск
-bun install
-bun run start:dev                        # watch-режим
+docker compose up -d
+NODE_ENV=development cargo run --locked --manifest-path rust/Cargo.toml -- serve
 ```
+
+Собранный контейнер включает страницы документации и управления очередью. При запуске из исходников файлы браузерного интерфейса берутся из установленных по `bun.lock` пакетов. Для исходной версии доступны `bun install --frozen-lockfile` и `bun run start:dev`.
 
 Swagger (Telegram-style методы и CRUD ботов): **`http://localhost:3001/api/docs`**.
 
 ## Сборка
 
 ```bash
-bun run build                            # nest build → dist/
+cargo build --locked --release --manifest-path rust/Cargo.toml
 ```
-
-> sep-bot зависит от `@pksep/contracts` (npm, `^1.0.2`) — подтягивается автоматически при `bun install`.
-
-Запуск собранного: `bun run start` (или `node dist/main.js` с нужным `NODE_ENV`).
 
 ## Миграции
 
 ```bash
-bun run migrate:up        # применить
-bun run migrate:down      # откатить
-bun run migrate:status    # статус
+sep-bot migrate up
+sep-bot migrate down
+sep-bot migrate status
 ```
 
 ---
 
 # Деплой в Kubernetes (для DevOps)
 
-Образ собирается из **`Dockerfile-kuber`** (base `node:20-slim` + bun + postgresql-client), запускается
-через **pm2-runtime**, слушает порт **5000**.
+Образ собирается из `Dockerfile-kuber`. Контейнер запускает `sep-bot serve`, применяет миграции и слушает `PORT`. В примере конфигурации Kubernetes используется порт 5000.
 
-> ⚠️ **Важно про старт контейнера** (`docker-entrypoint.sh`):
-> 1. образ по умолчанию `RUN_DB_SETUP=false` (БД не трогается). Для **первичной**
->    инициализации пустого окружения один раз выставьте `RUN_DB_SETUP=true` через env в k8s →
->    выполнится `bin/deploy/delete-create-db.mjs`, который **УДАЛЯЕТ и пересоздаёт БД** (имя берёт
->    из `DATABASE_URL`). После инициализации верните `false`. На проде с данными — всегда `false`.
-> 2. на **каждом** старте выполняется `bun run migrate:up` (накат миграций).
-> 3. затем стартует pm2 по профилю `INSTANCE_NAME` из `ecosystem.config.js`.
+При обычном запуске `RUN_DB_SETUP=false` сохраняет данные. При `RUN_DB_SETUP=true` сервис завершает соединения с выбранной базой, удаляет её и создаёт заново перед миграциями. Этот режим предназначен для явной переинициализации пустого окружения.
 
 ## 1. Сборка и публикация образа
 
@@ -153,7 +137,7 @@ metadata:
   name: sep-bot
   namespace: sep
 spec:
-  replicas: 2                     # масштабировать репликами (см. примечание про pm2)
+  replicas: 2                     # один процесс на реплику
   selector:
     matchLabels: { app: sep-bot }
   template:
@@ -168,8 +152,6 @@ spec:
           envFrom:
             - secretRef: { name: sep-bot-env }
           env:
-            - name: INSTANCE_NAME
-              value: "instance1"
             - name: RUN_DB_SETUP   # ⚠️ true ТОЛЬКО на первичной инициализации
               value: "false"
           readinessProbe:
@@ -204,10 +186,7 @@ kubectl -n sep rollout status deploy/sep-bot
 > **HTTP-эндпоинта `/health` пока нет** — пробы сделаны по TCP на `:5000`. Для нормальной
 > readiness стоит добавить лёгкий `GET /health` (или использовать `GET /api/docs`).
 
-> **pm2 vs реплики.** Образ по умолчанию запускает pm2-профиль `instance1` (`ecosystem.config.js`:
-> 8 воркеров `cluster`, `max_old_space 3072` → нужен под с ~6–8 ГБ RAM). В k8s идиоматичнее запускать
-> **1 процесс на под** и масштабировать `replicas`/HPA: переопредели команду на
-> `node dist/main.js` (или заведи pm2-профиль с `instances: 1`) и снизь лимиты памяти.
+> Количество копий сервера задаёт поле `replicas`. Каждая копия использует общие PostgreSQL, RabbitMQ и Redis.
 
 ## CI/CD
 

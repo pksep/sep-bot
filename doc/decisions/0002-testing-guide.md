@@ -449,3 +449,38 @@ autocannon \
 | getUpdates всегда [] | RabbitMQ → chat.events binding | chat_server не публикует events |
 | Updates дублируются | `topicBotRegistry` в ChatBridge | Бот зарегистрирован дважды |
 | Connection refused | docker compose ps | RabbitMQ/Postgres/Redis не запущен |
+
+## Сопоставление Node.js и Rust
+
+Эталонная версия Node.js зафиксирована на `6c7884e677fe3403486fdaaaeec32a3599f095fb`. В `rust/tests/reference-cases.tsv` каждому сценарию Jest сопоставлено имя теста Cargo. В проверке участвуют две отдельные базы PostgreSQL, два виртуальных хоста RabbitMQ, отдельные базы Redis и два бакета MinIO. Роль чат-сервера в сравнении выполняет локальный обработчик RabbitMQ с фиксированными ответами.
+
+Для нового стенда запустите из корня репозитория следующие команды. Каталог отчётов должен быть доступен для записи. Серверам достаточно тестовых значений из compose.
+
+```bash
+bun install --frozen-lockfile
+export COMPOSE_FILE=rust/tests/compose.yml
+export COMPOSE_PROFILES=servers
+export SEP_BOT_JEST_REPORT_DIR="$(mktemp -d)"
+set -a
+. rust/tests/fixture.env
+set +a
+
+docker compose up -d db mq redis store
+docker compose exec -T db pg_isready -U postgres
+docker compose exec -T mq rabbitmq-diagnostics -q ping
+# Один раз для нового стенда, после готовности PostgreSQL и RabbitMQ
+docker compose exec -T db createdb -U postgres sep_bot_rust
+docker compose exec -T mq rabbitmqctl add_vhost sepbot_rust
+docker compose exec -T mq rabbitmqctl set_permissions -p sepbot_rust tester '.*' '.*' '.*'
+docker compose run --rm reference node -r ts-node/register/transpile-only -r tsconfig-paths/register src/scripts/migrations/umzug.ts --to=up
+docker compose up -d --build reference candidate
+
+docker compose run --rm reference node node_modules/jest/bin/jest.js --config jest.config.js --runInBand --forceExit --json --outputFile=/report/jest.json
+cargo test --locked --manifest-path rust/Cargo.toml -j 2 --no-fail-fast -- --include-ignored --test-threads=1 > "$SEP_BOT_JEST_REPORT_DIR/cargo.log"
+python rust/tests/verify-reference.py "$SEP_BOT_JEST_REPORT_DIR/jest.json" "$SEP_BOT_JEST_REPORT_DIR/cargo.log"
+node rust/tests/compare.cjs
+node rust/tests/storage.cjs
+node rust/tests/ui.cjs
+```
+
+Проверка `compare.cjs` использует существующий клиент `@pksep/bot-api`. Она сверяет ответы HTTP, сообщения в RabbitMQ, поведение при замене токена, права владельца и результаты в PostgreSQL. Копию записи работающего бота читает и меняет сервер на другом языке. Проверка `storage.cjs` читает фактически загруженный объект и проверяет тип содержимого и хеш. Отдельный тест Cargo передаёт задание между двумя обработчиками и считает реальные повторные попытки в Redis.

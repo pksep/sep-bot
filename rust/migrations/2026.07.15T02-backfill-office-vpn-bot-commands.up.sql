@@ -1,0 +1,1 @@
+UPDATE bots SET commands = '[{"command":"/vpn","description":"получить ссылку подключения"},{"command":"/vpn_status","description":"проверить устройства и трафик"},{"command":"/vpn_reset","description":"сбросить только свои устройства и получить новую ссылку"}]'::jsonb, "updatedAt"=now() WHERE username='office_vpn_bot';
