@@ -64,15 +64,30 @@ async fn send_message_forwards_mentions_and_matches_concurrent_replies() -> Resu
     let bot: i32 = sqlx::query_scalar("INSERT INTO bots(chat_user_id,owner_user_id,username,display_name,api_token,api_token_hash) VALUES($1,$2,$3,'RPC fixture',$3,$4) RETURNING id")
         .bind(sender).bind(Uuid::new_v4()).bind(&token).bind(tokens::hash(&token)).fetch_one(&db).await?;
     let topic = Uuid::new_v4();
-    let mentions = json!([Uuid::new_v4(), Uuid::new_v4()]);
+    let mentions = json!(["abcdef01-2000-4000-9000-000000000001", Uuid::new_v4()]);
     let url = base.join(&format!("/api/bot{token}/sendMessage"))?;
     let client = reqwest::Client::new();
 
     let http = async {
+        let invalid = client
+            .post(url.clone())
+            .json(&json!({"chat_id":topic,"text":"invalid","tagged_user_ids":null}))
+            .send()
+            .await?;
+        ensure!(invalid.status() == reqwest::StatusCode::CREATED);
+        let invalid: Value = invalid.json().await?;
+        ensure!(
+            invalid["ok"] == false
+                && invalid["description"] == "tagged_user_ids must contain at most 100 user UUIDs"
+        );
         let requests = ["tagged", "plain", "denied"].map(|text| {
             let mut body = json!({"chat_id":topic,"text":text});
             if text == "tagged" {
-                body["tagged_user_ids"] = mentions.clone();
+                body["tagged_user_ids"] = json!([
+                    mentions[0].as_str().unwrap().to_uppercase(),
+                    mentions[1],
+                    mentions[0]
+                ]);
             }
             let request = client.post(url.clone()).json(&body);
             async move {

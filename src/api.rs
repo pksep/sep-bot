@@ -11,7 +11,11 @@ use axum::{
 };
 use serde_json::{Value, json};
 use sqlx::Row;
-use std::time::{Duration, Instant};
+use std::{
+    collections::HashSet,
+    time::{Duration, Instant},
+};
+use uuid::Uuid;
 
 pub async fn handle(
     State(app): State<App>,
@@ -202,6 +206,24 @@ where
     save(id, config).await
 }
 
+fn tagged_users(value: &Value) -> Result<Vec<Uuid>> {
+    const INVALID: &str = "tagged_user_ids must contain at most 100 user UUIDs";
+    let items = value
+        .as_array()
+        .filter(|items| items.len() <= 100)
+        .context(INVALID)?;
+    let mut unique = HashSet::new();
+    let mut users = Vec::new();
+    for item in items {
+        let text = item.as_str().filter(|s| s.len() == 36).context(INVALID)?;
+        let id = Uuid::try_parse(text).ok().context(INVALID)?;
+        if unique.insert(id) {
+            users.push(id);
+        }
+    }
+    Ok(users)
+}
+
 async fn operation(app: &App, bot: &Bot, method: &str, b: &Value) -> Result<Value> {
     let chat = b["chat_id"].as_str().unwrap_or_default();
     let user = bot.user.to_string();
@@ -230,11 +252,10 @@ async fn operation(app: &App, bot: &Bot, method: &str, b: &Value) -> Result<Valu
                 ],
             );
             if method == "sendMessage" {
-                copy_keys(
-                    b,
-                    &mut payload,
-                    &[("text", "text"), ("tagged_user_ids", "taggedUserIds")],
-                );
+                copy_keys(b, &mut payload, &[("text", "text")]);
+                if let Some(ids) = b.get("tagged_user_ids") {
+                    payload["taggedUserIds"] = json!(tagged_users(ids)?);
+                }
                 if let Some(m) = b.get("reply_markup").filter(|m| !m.is_null()) {
                     payload["ex"] = json!({"reply_markup":m});
                 }
@@ -268,8 +289,20 @@ async fn operation(app: &App, bot: &Bot, method: &str, b: &Value) -> Result<Valu
                 }
                 payload["medias"] = json!([media]);
             }
-            let message = app.broker.result("bot.send_message", payload).await?;
-            Ok(store::formatted_message(&message, None))
+            let reply = app
+                .broker
+                .call("bot.send_message", payload, Duration::from_secs(10))
+                .await?;
+            if reply["ok"] != true {
+                anyhow::bail!(
+                    "{}",
+                    reply["error"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("Failed to send message")
+                );
+            }
+            Ok(store::formatted_message(&reply["result"], None))
         }
         "editMessageText" | "deleteMessage" => {
             let edit = method == "editMessageText";
@@ -386,5 +419,30 @@ async fn operation(app: &App, bot: &Bot, method: &str, b: &Value) -> Result<Valu
             Ok(json!(r.as_array().map_or(0, Vec::len)))
         }
         _ => anyhow::bail!("Unknown method"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mentions_accept_up_to_100_entries_before_deduplication() {
+        let id = Uuid::new_v4();
+        assert_eq!(tagged_users(&json!(vec![id; 100])).unwrap(), vec![id]);
+        assert!(tagged_users(&json!([])).unwrap().is_empty());
+        for invalid in [
+            Value::Null,
+            json!("text"),
+            json!([13]),
+            json!([id.simple().to_string()]),
+            json!([id.braced().to_string()]),
+            json!(vec![id; 101]),
+        ] {
+            assert_eq!(
+                tagged_users(&invalid).unwrap_err().to_string(),
+                "tagged_user_ids must contain at most 100 user UUIDs"
+            );
+        }
     }
 }
