@@ -230,7 +230,11 @@ async fn operation(app: &App, bot: &Bot, method: &str, b: &Value) -> Result<Valu
                 ],
             );
             if method == "sendMessage" {
-                copy_keys(b, &mut payload, &[("text", "text")]);
+                copy_keys(
+                    b,
+                    &mut payload,
+                    &[("text", "text"), ("tagged_user_ids", "taggedUserIds")],
+                );
                 if let Some(m) = b.get("reply_markup").filter(|m| !m.is_null()) {
                     payload["ex"] = json!({"reply_markup":m});
                 }
@@ -264,11 +268,8 @@ async fn operation(app: &App, bot: &Bot, method: &str, b: &Value) -> Result<Valu
                 }
                 payload["medias"] = json!([media]);
             }
-            let reply = app
-                .broker
-                .call("bot.send_message", payload, Duration::from_secs(10))
-                .await?;
-            Ok(store::formatted_message(&reply["result"], None))
+            let message = app.broker.result("bot.send_message", payload).await?;
+            Ok(store::formatted_message(&message, None))
         }
         "editMessageText" | "deleteMessage" => {
             let edit = method == "editMessageText";

@@ -13,6 +13,7 @@ services:
       retries: 45
   mq:
     image: rabbitmq:4-alpine
+    ports: ["127.0.0.1:56672:5672"]
     environment:
       RABBITMQ_DEFAULT_USER: tester
       RABBITMQ_DEFAULT_PASS: testonly
