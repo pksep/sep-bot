@@ -6,6 +6,7 @@ migration_records.txt
 /dist
 /src/lib/db/*
 /node_modules
+/rust/target
 .clinic
 /documentation
 # Logs

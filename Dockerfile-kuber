@@ -1,50 +1,34 @@
-FROM node:20-slim
+# syntax=docker/dockerfile:1
+FROM node:24-bookworm-slim AS ui
+WORKDIR /ui
+COPY bun.lock .
+COPY rust/package-ui.cjs .
+RUN node package-ui.cjs
 
-ARG NODE_ENV=production
-ENV NODE_ENV=${NODE_ENV}
+FROM rust:1.97-slim-bookworm AS build
+WORKDIR /build
+RUN apt-get update && apt-get install -y --no-install-recommends cmake make gcc g++ pkg-config && rm -rf /var/lib/apt/lists/*
+COPY rust/Cargo.toml rust/Cargo.lock ./
+COPY rust/src ./src
+COPY rust/vendor ./vendor
+COPY rust/migrations ./migrations
+RUN --mount=type=cache,id=sepbot-rust-registry,target=/usr/local/cargo/registry \
+    --mount=type=cache,id=sepbot-rust-release,target=/build/target,sharing=locked \
+    cargo clean --release -p sep-bot && cargo build --locked --release -j 2 && cp target/release/sep-bot /usr/local/bin/sep-bot
 
-# Установка зависимостей ОС
-RUN apt-get update && \
-    apt-get install -y curl unzip gnupg2 lsb-release && \
-    rm -rf /var/lib/apt/lists/*
-
-# Установка Bun
-ENV BUN_INSTALL="/root/.bun"
-ENV PATH="$BUN_INSTALL/bin:$PATH"
-RUN curl -fsSL https://bun.sh/install | bash
-
-# Установка PostgreSQL 16 клиент
-RUN curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc | gpg --dearmor -o /usr/share/keyrings/postgresql.gpg && \
-    echo "deb [arch=amd64 signed-by=/usr/share/keyrings/postgresql.gpg] http://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" > /etc/apt/sources.list.d/pgdg.list && \
-    apt-get update && \
-    apt-get install -y postgresql-client-16 && \
-    rm -rf /var/lib/apt/lists/*
-
-
-
-# Копирование кода
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
+COPY --from=build /usr/local/bin/sep-bot /usr/local/bin/sep-bot
+COPY static ./static
+COPY rust/assets ./rust/assets
+COPY --from=ui /ui/swagger ./rust/assets/swagger
+COPY --from=ui /ui/board ./rust/assets/board
 ARG ENV_FILE=.production.env
-COPY . .
-COPY ./env/${ENV_FILE} /app/env/.production.env
- 
-RUN bun install --frozen-lockfile --ignore-scripts
-RUN bun run build
- 
-ENV NODE_OPTIONS="--max_old_space_size=4096 --unhandled-rejections=strict"
-ENV UV_THREADPOOL_SIZE=4
-
-COPY docker-entrypoint.sh /usr/local/bin/
-
-RUN sed -i 's/\r$//' /usr/local/bin/docker-entrypoint.sh
-RUN chmod +x /usr/local/bin/docker-entrypoint.sh
-
-# Safe default: never wipe the DB on container start. Set RUN_DB_SETUP=true via the
-# k8s env ONCE to (re)initialise an empty environment — see README / docker-entrypoint.sh.
-ENV RUN_DB_SETUP="false"
-
-EXPOSE 5000
-
-ENTRYPOINT ["docker-entrypoint.sh"]
-
-CMD ["node", "dist/main.js"]
+RUN --mount=type=bind,source=env,target=/configuration \
+    if [ -f "/configuration/${ENV_FILE}" ]; then mkdir -p env && cp "/configuration/${ENV_FILE}" env/.production.env && chown 65532:65532 env/.production.env && chmod 0400 env/.production.env; fi
+ENV NODE_ENV=production RUN_DB_SETUP=false
+USER 65532:65532
+EXPOSE 3001
+ENTRYPOINT ["sep-bot"]
+CMD ["serve"]

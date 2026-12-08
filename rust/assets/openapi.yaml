@@ -1,0 +1,551 @@
+openapi: 3.0.0
+paths:
+  /api/s3/upload:
+    post:
+      operationId: S3Controller_uploadFile
+      summary: Прямая загрузка файла в MinIO
+      parameters: []
+      responses:
+        '201':
+          description: ''
+      tags:
+        - S3 Хранилище
+  /api/auth/check:
+    post:
+      operationId: AuthController_check
+      summary: Проверить токен
+      parameters: []
+      responses:
+        '201':
+          description: ''
+      tags:
+        - Auth
+  /api/bots:
+    post:
+      operationId: BotsController_createBot
+      summary: Создать нового бота
+      parameters: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateBotDto'
+      responses:
+        '201':
+          description: ''
+      tags:
+        - Bots Management
+      security:
+        - bearer: []
+    get:
+      operationId: BotsController_getMyBots
+      summary: Получить список моих ботов
+      parameters: []
+      responses:
+        '200':
+          description: ''
+      tags:
+        - Bots Management
+      security:
+        - bearer: []
+  /api/bots/chat-users/commands:
+    get:
+      operationId: BotsController_getBotCommandsWithoutChatUserId
+      summary: Получить команды бота по chat user id
+      parameters: []
+      responses:
+        '200':
+          description: ''
+      tags:
+        - Bots Management
+      security:
+        - bearer: []
+  /api/bots/chat-users/{chatUserId}/commands:
+    get:
+      operationId: BotsController_getBotCommandsByChatUserId
+      summary: Получить команды бота по chat user id
+      parameters:
+        - name: chatUserId
+          required: true
+          in: path
+          schema:
+            type: string
+      responses:
+        '200':
+          description: ''
+      tags:
+        - Bots Management
+      security:
+        - bearer: []
+  /api/bots/{id}:
+    patch:
+      operationId: BotsController_updateBot
+      summary: Обновить профиль бота
+      parameters:
+        - name: id
+          required: true
+          in: path
+          schema:
+            type: number
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateBotDto'
+      responses:
+        '200':
+          description: ''
+      tags:
+        - Bots Management
+      security:
+        - bearer: []
+  /api/bots/{id}/regenerate-token:
+    post:
+      operationId: BotsController_regenerateToken
+      summary: Перегенерировать API-токен бота
+      parameters:
+        - name: id
+          required: true
+          in: path
+          schema:
+            type: number
+      responses:
+        '201':
+          description: ''
+      tags:
+        - Bots Management
+      security:
+        - bearer: []
+  /api/bots/{id}/deactivate:
+    post:
+      operationId: BotsController_deactivateBot
+      summary: Деактивировать бота
+      parameters:
+        - name: id
+          required: true
+          in: path
+          schema:
+            type: number
+      responses:
+        '201':
+          description: ''
+      tags:
+        - Bots Management
+      security:
+        - bearer: []
+  /api/bots/{id}/activate:
+    post:
+      operationId: BotsController_activateBot
+      summary: Активировать бота
+      parameters:
+        - name: id
+          required: true
+          in: path
+          schema:
+            type: number
+      responses:
+        '201':
+          description: ''
+      tags:
+        - Bots Management
+      security:
+        - bearer: []
+  /api/bot{token}/getMe:
+    post:
+      operationId: BotApiController_getMe
+      summary: getMe - get bot info
+      parameters: []
+      responses:
+        '201':
+          description: ''
+      tags:
+        - Bot API
+  /api/bot{token}/setMyCommands:
+    post:
+      operationId: BotApiController_setMyCommands
+      summary: setMyCommands - register bot commands
+      parameters: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SetMyCommandsDto'
+      responses:
+        '201':
+          description: ''
+      tags:
+        - Bot API
+  /api/bot{token}/getMyCommands:
+    post:
+      operationId: BotApiController_getMyCommands
+      summary: getMyCommands - get bot commands
+      parameters: []
+      responses:
+        '201':
+          description: ''
+      tags:
+        - Bot API
+  /api/bot{token}/sendMessage:
+    post:
+      operationId: BotApiController_sendMessage
+      summary: sendMessage - send a message
+      parameters: []
+      responses:
+        '201':
+          description: ''
+      tags:
+        - Bot API
+  /api/bot{token}/editMessageText:
+    post:
+      operationId: BotApiController_editMessageText
+      summary: editMessageText - edit a message
+      parameters: []
+      responses:
+        '201':
+          description: ''
+      tags:
+        - Bot API
+  /api/bot{token}/deleteMessage:
+    post:
+      operationId: BotApiController_deleteMessage
+      summary: deleteMessage - delete a message
+      parameters: []
+      responses:
+        '201':
+          description: ''
+      tags:
+        - Bot API
+  /api/bot{token}/getUploadUrl:
+    post:
+      operationId: BotApiController_getUploadUrl
+      summary: getUploadUrl - get a presigned upload URL
+      parameters: []
+      responses:
+        '201':
+          description: ''
+      tags:
+        - Bot API
+  /api/bot{token}/sendDocument:
+    post:
+      operationId: BotApiController_sendDocument
+      summary: sendDocument - send a file by file_id
+      parameters: []
+      responses:
+        '201':
+          description: ''
+      tags:
+        - Bot API
+  /api/bot{token}/sendPhoto:
+    post:
+      operationId: BotApiController_sendPhoto
+      summary: sendPhoto - send an image by file_id
+      parameters: []
+      responses:
+        '201':
+          description: ''
+      tags:
+        - Bot API
+  /api/bot{token}/getUpdates:
+    post:
+      operationId: BotApiController_getUpdates
+      summary: getUpdates - long polling updates
+      parameters: []
+      responses:
+        '201':
+          description: ''
+      tags:
+        - Bot API
+  /api/bot{token}/setWebhook:
+    post:
+      operationId: BotApiController_setWebhook
+      summary: setWebhook - configure webhook
+      parameters: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SetWebhookDto'
+      responses:
+        '201':
+          description: ''
+      tags:
+        - Bot API
+  /api/bot{token}/deleteWebhook:
+    post:
+      operationId: BotApiController_deleteWebhook
+      summary: deleteWebhook - delete webhook
+      parameters: []
+      responses:
+        '201':
+          description: ''
+      tags:
+        - Bot API
+  /api/bot{token}/getWebhookInfo:
+    post:
+      operationId: BotApiController_getWebhookInfo
+      summary: getWebhookInfo - get webhook info
+      parameters: []
+      responses:
+        '201':
+          description: ''
+      tags:
+        - Bot API
+  /api/bot{token}/getChat:
+    post:
+      operationId: BotApiController_getChat
+      summary: getChat - get chat info
+      parameters: []
+      responses:
+        '201':
+          description: ''
+      tags:
+        - Bot API
+  /api/bot{token}/getChatMembersCount:
+    post:
+      operationId: BotApiController_getChatMembersCount
+      summary: getChatMembersCount - get member count
+      parameters: []
+      responses:
+        '201':
+          description: ''
+      tags:
+        - Bot API
+  /api/health:
+    get:
+      operationId: HealthController_live
+      summary: Liveness — the process is up and serving HTTP
+      parameters: []
+      responses:
+        '200':
+          description: ''
+      tags:
+        - health
+  /api/health/ready:
+    get:
+      operationId: HealthController_ready
+      summary: Readiness — Postgres, RabbitMQ and Redis are reachable
+      parameters: []
+      responses:
+        '200':
+          description: The Health Check is successful
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: ok
+                  info:
+                    type: object
+                    example:
+                      database:
+                        status: up
+                    additionalProperties:
+                      type: object
+                      required:
+                        - status
+                      properties:
+                        status:
+                          type: string
+                      additionalProperties: true
+                    nullable: true
+                  error:
+                    type: object
+                    example: {}
+                    additionalProperties:
+                      type: object
+                      required:
+                        - status
+                      properties:
+                        status:
+                          type: string
+                      additionalProperties: true
+                    nullable: true
+                  details:
+                    type: object
+                    example:
+                      database:
+                        status: up
+                    additionalProperties:
+                      type: object
+                      required:
+                        - status
+                      properties:
+                        status:
+                          type: string
+                      additionalProperties: true
+        '503':
+          description: The Health Check is not successful
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: error
+                  info:
+                    type: object
+                    example:
+                      database:
+                        status: up
+                    additionalProperties:
+                      type: object
+                      required:
+                        - status
+                      properties:
+                        status:
+                          type: string
+                      additionalProperties: true
+                    nullable: true
+                  error:
+                    type: object
+                    example:
+                      redis:
+                        status: down
+                        message: Could not connect
+                    additionalProperties:
+                      type: object
+                      required:
+                        - status
+                      properties:
+                        status:
+                          type: string
+                      additionalProperties: true
+                    nullable: true
+                  details:
+                    type: object
+                    example:
+                      database:
+                        status: up
+                      redis:
+                        status: down
+                        message: Could not connect
+                    additionalProperties:
+                      type: object
+                      required:
+                        - status
+                      properties:
+                        status:
+                          type: string
+                      additionalProperties: true
+      tags:
+        - health
+info:
+  title: Сеп-бот / Sep-bot API
+  description: >-
+    Сеп-бот — шлюз ботов для sep-chat. Telegram-style Bot API поверх
+    RabbitMQ-моста к chat_server
+  version: 1.0.0
+  contact: {}
+tags:
+  - name: Auth
+    description: Авторизация пользователей
+  - name: Users
+    description: Управление пользователями
+  - name: Bots
+    description: Управление ботами
+  - name: Chats
+    description: Чаты
+  - name: Messages
+    description: Сообщения
+  - name: Bot API
+    description: HTTP API для ботов
+servers: []
+components:
+  securitySchemes:
+    cookie-auth:
+      type: apiKey
+      in: cookie
+      name: access_token
+      description: Enter JWT token from cookie
+    bot-token:
+      type: apiKey
+      in: header
+      name: X-Bot-Token
+      description: Bot API Token
+  schemas:
+    CreateBotDto:
+      type: object
+      properties:
+        username:
+          type: string
+          example: weather_bot
+          description: Уникальный username бота
+        displayName:
+          type: string
+          example: Weather Bot
+          description: Отображаемое имя
+        description:
+          type: string
+          example: Бот прогноза погоды
+          description: Описание
+        avatarUrl:
+          type: string
+          example: avatars/weather_bot.png
+      required:
+        - username
+        - displayName
+    UpdateBotDto:
+      type: object
+      properties:
+        username:
+          type: string
+          example: weather_bot
+          description: Уникальный username бота
+        displayName:
+          type: string
+          example: Weather Bot
+          description: Отображаемое имя
+        description:
+          type: string
+          example: Бот прогноза погоды
+          description: Описание
+        avatarUrl:
+          type: string
+          example: avatars/weather_bot.png
+    BotCommandDto:
+      type: object
+      properties:
+        command:
+          type: string
+          example: /start
+          description: Slash command name
+        description:
+          type: string
+          example: Start the bot
+          description: Command description
+      required:
+        - command
+        - description
+    SetMyCommandsDto:
+      type: object
+      properties:
+        commands:
+          description: Bot commands registered by the bot
+          type: array
+          items:
+            $ref: '#/components/schemas/BotCommandDto'
+      required:
+        - commands
+    SetWebhookDto:
+      type: object
+      properties:
+        url:
+          type: string
+          example: https://bot.example.com/webhook
+        secret:
+          type: string
+        allowed_updates:
+          type: array
+          items:
+            type: string
+      required:
+        - url
+security:
+  - cookie-auth: []

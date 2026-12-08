@@ -1,0 +1,65 @@
+name: sep-bot-parity
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: sep_bot
+      POSTGRES_PASSWORD: testonly
+    ports: ["127.0.0.1:56347:5432"]
+  mq:
+    image: rabbitmq:4-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: tester
+      RABBITMQ_DEFAULT_PASS: testonly
+    ports: ["127.0.0.1:56747:5672"]
+  store:
+    image: quay.io/minio/minio:latest
+    command: server /data
+    environment:
+      MINIO_ROOT_USER: fixtureminio
+      MINIO_ROOT_PASSWORD: testonly-minio-local
+      MINIO_REGION_NAME: sep-1
+    ports: ["127.0.0.1:59047:9000"]
+  redis:
+    image: redis:7-alpine
+    ports: ["127.0.0.1:56379:6379", "127.0.0.1:53147:3001"]
+  reference:
+    profiles: [servers]
+    image: node:24-bookworm-slim
+    # The original BullMQ configuration uses the default local Redis socket.
+    network_mode: service:redis
+    working_dir: /app
+    volumes:
+      - ../../:/app:ro
+      - ${SEP_BOT_JEST_REPORT_DIR:-.}:/report
+    environment: &fixtures
+      NODE_ENV: test
+      APPLICATION_TYPE: test
+      ALLOWED_ORIGIN: "*"
+      JWT_SECRET: only-for-local-test
+      BOT_TOKEN_ENCRYPTION_KEY: cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd
+      MINIO_ROOT_USER: fixtureminio
+      MINIO_ROOT_PASSWORD: testonly-minio-local
+      MINIO_ENDPOINT: store
+      MINIO_PORT: 9000
+      MINIO_PATH_STYLE: "true"
+      MINIO_USE_SSL: "false"
+      MINIO_BUCKET_NAME: sep-bot-node
+      DATABASE_URL: postgres://postgres:testonly@db:5432/sep_bot
+      REDIS_URL: redis://127.0.0.1:6379
+      RABBITMQ_URL: amqp://tester:testonly@mq:5672
+      PORT: 3001
+    command: ["node", "-r", "ts-node/register/transpile-only", "-r", "tsconfig-paths/register", "src/main.ts"]
+  candidate:
+    profiles: [servers]
+    build:
+      context: ../..
+      dockerfile: Dockerfile-kuber
+      args: {ENV_FILE: .development.env.example}
+    environment:
+      <<: *fixtures
+      DATABASE_URL: postgres://postgres:testonly@db:5432/sep_bot_rust
+      REDIS_URL: redis://redis:6379/1
+      RABBITMQ_URL: amqp://tester:testonly@mq:5672/sepbot_rust
+      MINIO_BUCKET_NAME: sep-bot-rust
+    ports: ["127.0.0.1:53148:3001"]

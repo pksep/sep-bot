@@ -1,0 +1,58 @@
+jest_file	jest_case	rust_test
+src/modules/auth/tests/api-auth-boundaries.spec.ts	API authentication boundaries защищает BotsController обязательным JWT guard	management_requires_guard
+src/modules/auth/tests/auth.module.spec.ts	AuthModule JWT configuration не запускается без JWT_SECRET	jwt_missing_secret
+src/modules/auth/tests/auth.module.spec.ts	AuthModule JWT configuration настраивает подпись с issuer и audience	jwt_settings
+src/modules/auth/tests/jwt-auth.guard.spec.ts	TokenAuth принимает Bearer access token с ожидаемыми issuer и audience	access_valid
+src/modules/auth/tests/jwt-auth.guard.spec.ts	TokenAuth отклоняет запрос без JWT, даже если передан X-Owner-Id	access_missing
+src/modules/auth/tests/jwt-auth.guard.spec.ts	TokenAuth отклоняет запрос с неверным issuer, даже если передан X-Owner-Id	access_issuer
+src/modules/auth/tests/jwt-auth.guard.spec.ts	TokenAuth отклоняет запрос с неверным audience, даже если передан X-Owner-Id	access_audience
+src/modules/auth/tests/jwt-auth.guard.spec.ts	TokenAuth отклоняет запрос с refresh token, даже если передан X-Owner-Id	access_refresh
+src/modules/auth/tests/jwt-auth.guard.spec.ts	TokenAuth отклоняет запрос с невалидным user id, даже если передан X-Owner-Id	access_user_id
+src/modules/bot-api/tests/bot-api-webhook.spec.ts	Bot API webhook validation rejects non-HTTPS webhook DTOs at runtime	webhook_dto_protocol
+src/modules/bot-api/tests/bot-api-webhook.spec.ts	Bot API webhook validation validates webhook secret and allowed updates at runtime	webhook_dto_options
+src/modules/bot-api/tests/bot-api-webhook.spec.ts	Bot API webhook validation resolves a public HTTPS target before storing the webhook	webhook_validate_then_save
+src/modules/bot-api/tests/bot-api-webhook.spec.ts	Bot API webhook validation does not store a webhook whose DNS validation fails	webhook_invalid_dns_no_write
+src/modules/bots/tests/bots.controller-auth.spec.ts	BotsController authorization игнорирует чужой X-Owner-Id и использует владельца из access token	owner_comes_from_access_token
+src/modules/bots/tests/bots.controller-auth.spec.ts	BotsController authorization не принимает X-Owner-Id без access token	owner_must_have_access_token
+src/modules/chat-bridge/tests/chat-bridge.service.spec.ts	ChatBridgeService topic authorization передаёт chat user бота при запросе данных топика	topic_info_actor
+src/modules/chat-bridge/tests/chat-bridge.service.spec.ts	ChatBridgeService topic authorization передаёт chat user бота при запросе участников топика	topic_members_actor
+src/modules/chat-bridge/tests/chat-bridge.service.spec.ts	ChatBridgeService topic authorization не скрывает отказ chat_server в доступе к топику	denied_topic
+src/modules/logger/tests/logger.service.spec.ts	LoggerService redaction redacts string messages and contexts	log_strings
+src/modules/logger/tests/logger.service.spec.ts	LoggerService redaction redacts nested objects before serializing them	log_object
+src/modules/logger/tests/logger.service.spec.ts	LoggerService redaction redacts Error objects before logging them	log_error
+src/modules/logger/tests/logger.service.spec.ts	LoggerService redaction redacts non-Error structured failures	log_structured_failure
+src/modules/logger/tests/logger.spec.ts	LoggerService AllExceptionsFilter should handle HttpException correctly	http_exception
+src/modules/logger/tests/logger.spec.ts	LoggerService AllExceptionsFilter should handle generic error correctly	generic_exception
+src/modules/logger/tests/logger.spec.ts	LoggerService AllExceptionsFilter should handle unknown exception	unknown_exception
+src/modules/logger/tests/logger.spec.ts	LoggerService AllExceptionsFilter should redact a bot token from the exception request context	exception_context
+src/modules/webhooks/tests/webhooks.processor.spec.ts	WebhookProcessor revalidates and pins the webhook destination for every delivery	delivery_validated_every_time
+src/modules/webhooks/tests/webhooks.processor.spec.ts	WebhookProcessor rejects redirect and error responses	delivery_status
+src/modules/webhooks/tests/webhooks.processor.spec.ts	WebhookProcessor rejects oversized webhook payloads before making a request	delivery_body_limit
+src/tests/app.e2e-spec.ts	Chat Bot API (e2e) should be defined	application_starts
+src/utils/logger/redact-bot-token.spec.ts	bot token log redaction redacts tokens in relative and absolute URLs	relative_absolute
+src/utils/logger/redact-bot-token.spec.ts	bot token log redaction redacts URL-encoded token separators	encoded_token
+src/utils/logger/redact-bot-token.spec.ts	bot token log redaction does not redact the regular bots management route	management_url
+src/utils/logger/redact-bot-token.spec.ts	bot token log redaction redacts nested structured values without mutating the input	nested_immutable
+src/utils/logger/redact-bot-token.spec.ts	bot token log redaction redacts error messages and stacks	error_stack
+src/utils/logger/redact-bot-token.spec.ts	bot token log redaction redacts automatic Pino request and error serializers	automatic_logs
+src/utils/security/safe-https.spec.ts	safe HTTPS URL validation blocks non-public address 0.0.0.0	block_unspecified
+src/utils/security/safe-https.spec.ts	safe HTTPS URL validation blocks non-public address 10.0.0.1	block_ten
+src/utils/security/safe-https.spec.ts	safe HTTPS URL validation blocks non-public address 100.64.0.1	block_cgn
+src/utils/security/safe-https.spec.ts	safe HTTPS URL validation blocks non-public address 127.0.0.1	block_loopback
+src/utils/security/safe-https.spec.ts	safe HTTPS URL validation blocks non-public address 169.254.169.254	block_link
+src/utils/security/safe-https.spec.ts	safe HTTPS URL validation blocks non-public address 172.16.0.1	block_sixteen
+src/utils/security/safe-https.spec.ts	safe HTTPS URL validation blocks non-public address 192.168.1.1	block_home
+src/utils/security/safe-https.spec.ts	safe HTTPS URL validation blocks non-public address ::1	block_ipv6_loop
+src/utils/security/safe-https.spec.ts	safe HTTPS URL validation blocks non-public address fc00::1	block_ipv6_unique
+src/utils/security/safe-https.spec.ts	safe HTTPS URL validation blocks non-public address fe80::1	block_ipv6_link
+src/utils/security/safe-https.spec.ts	safe HTTPS URL validation blocks non-public address fec0::1	block_ipv6_site
+src/utils/security/safe-https.spec.ts	safe HTTPS URL validation blocks non-public address ::ffff:127.0.0.1	block_mapped
+src/utils/security/safe-https.spec.ts	safe HTTPS URL validation accepts public address 8.8.8.8	public_dns
+src/utils/security/safe-https.spec.ts	safe HTTPS URL validation accepts public address 93.184.216.34	public_web
+src/utils/security/safe-https.spec.ts	safe HTTPS URL validation accepts public address 2001:4860:4860::8888	public_v6
+src/utils/security/safe-https.spec.ts	safe HTTPS URL validation requires HTTPS and rejects credentials	https_and_credentials
+src/utils/security/safe-https.spec.ts	safe HTTPS URL validation rejects a hostname if any resolved address is private	mixed_dns
+src/utils/security/safe-https.spec.ts	safe HTTPS URL validation pins a validated public DNS result	pinned_dns
+src/utils/security/safe-https.spec.ts	safe HTTPS URL validation rejects redirects instead of following them	redirect
+src/utils/security/safe-https.spec.ts	safe HTTPS URL validation enforces the declared response size limit	response_size
+src/utils/security/safe-https.spec.ts	safe HTTPS URL validation enforces an overall request timeout	request_deadline
