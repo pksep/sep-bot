@@ -13,6 +13,7 @@
 
 - **Наружу** (для разработчиков ботов): Telegram-style Bot API — `getMe`, `sendMessage`,
   `editMessageText`, `deleteMessage`, `getUpdates` (long-polling), `setWebhook`, `sendDocument`/`sendPhoto`, …
+- В `sendMessage` можно передать до 100 идентификаторов пользователей в массиве `tagged_user_ids`. Шлюз передаёт упоминания чат-серверу вместе с текстом.
 - **Внутрь** (к chat_server): RabbitMQ, exchanges `chat.events` (pub/sub) и `bot.commands` (RPC).
 - Полная архитектура — в [`../ARCHITECTURE.md`](../ARCHITECTURE.md).
 

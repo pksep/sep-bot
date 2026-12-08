@@ -1,48 +1,44 @@
 use anyhow::{Context, Result, bail};
 use futures_util::StreamExt;
 use lapin::{
-    BasicProperties, Channel, Connection, ConnectionProperties, ExchangeKind, options::*,
-    types::FieldTable,
+    BasicProperties, Channel, Connection, ConnectionProperties, Consumer, ExchangeKind,
+    options::*,
+    types::{FieldTable, ShortString},
 };
 use serde_json::{Value, json};
-use std::{sync::Arc, time::Duration};
-use tokio::sync::watch;
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio::sync::{oneshot, watch};
 
 #[derive(Clone)]
 pub struct Broker {
-    connection: watch::Receiver<Option<Arc<Connection>>>,
+    session: watch::Receiver<Option<Arc<RpcSession>>>,
 }
 
-impl Broker {
-    pub fn new() -> (Self, watch::Sender<Option<Arc<Connection>>>) {
-        let (tx, connection) = watch::channel(None);
-        (Self { connection }, tx)
-    }
+pub struct RpcSession {
+    channel: Channel,
+    reply_to: ShortString,
+    pending: Mutex<HashMap<String, oneshot::Sender<Vec<u8>>>>,
+}
 
-    pub fn connected(&self) -> bool {
-        self.connection
-            .borrow()
-            .as_ref()
-            .is_some_and(|c| c.status().connected())
-    }
+// Dropping the HTTP future, timing out and failing to publish all release the waiter.
+struct PendingReply<'a> {
+    session: &'a RpcSession,
+    id: String,
+}
 
-    pub async fn call(&self, key: &str, payload: Value, timeout: Duration) -> Result<Value> {
-        let conn = self
-            .connection
-            .borrow()
-            .clone()
-            .context("RabbitMQ is unavailable")?;
-        let channel = tokio::time::timeout(timeout, conn.create_channel()).await??;
-        let reply = tokio::time::timeout(timeout, Self::rpc(&channel, key, payload, timeout)).await;
-        let _ = tokio::time::timeout(
-            Duration::from_secs(1),
-            channel.close(200, "Request complete"),
-        )
-        .await;
-        reply.context("Chat request timed out")?
+impl Drop for PendingReply<'_> {
+    fn drop(&mut self) {
+        self.session.pending.lock().unwrap().remove(&self.id);
     }
+}
 
-    async fn rpc(channel: &Channel, key: &str, payload: Value, timeout: Duration) -> Result<Value> {
+impl RpcSession {
+    pub(crate) async fn open(conn: &Connection) -> Result<(Arc<Self>, Consumer)> {
+        let channel = conn.create_channel().await?;
         let queue = channel
             .queue_declare(
                 "",
@@ -54,7 +50,7 @@ impl Broker {
                 FieldTable::default(),
             )
             .await?;
-        let mut receiver = channel
+        let consumer = channel
             .basic_consume(
                 queue.name().as_str(),
                 "",
@@ -65,13 +61,42 @@ impl Broker {
                 FieldTable::default(),
             )
             .await?;
-        let id = uuid::Uuid::new_v4().to_string();
+        Ok((
+            Arc::new(Self {
+                channel,
+                reply_to: queue.name().clone(),
+                pending: Mutex::new(HashMap::new()),
+            }),
+            consumer,
+        ))
+    }
+
+    pub(crate) async fn dispatch(&self, mut consumer: Consumer) -> Result<()> {
+        let channel_id = self.channel.id();
+        while let Some(reply) = consumer.next().await {
+            let reply = reply.with_context(|| format!("RPC reply channel {channel_id}"))?;
+            if let Some(id) = reply.properties.correlation_id()
+                && let Some(sender) = self.pending.lock().unwrap().remove(id.as_str())
+            {
+                let _ = sender.send(reply.data);
+            }
+        }
+        bail!("RPC reply consumer on channel {channel_id} closed")
+    }
+
+    async fn request(&self, key: &str, payload: Value, timeout: Duration) -> Result<Value> {
+        let waiter = PendingReply {
+            session: self,
+            id: uuid::Uuid::new_v4().to_string(),
+        };
+        let (send, receive) = oneshot::channel();
+        self.pending.lock().unwrap().insert(waiter.id.clone(), send);
         let props = BasicProperties::default()
-            .with_reply_to(queue.name().clone())
-            .with_correlation_id(id.clone().into())
+            .with_reply_to(self.reply_to.clone())
+            .with_correlation_id(waiter.id.clone().into())
             .with_expiration(timeout.as_millis().to_string().into())
             .with_content_type("application/json".into());
-        channel
+        self.channel
             .basic_publish(
                 "bot.commands",
                 key,
@@ -81,18 +106,36 @@ impl Broker {
             )
             .await?
             .await?;
-        while let Some(reply) = receiver.next().await {
-            let reply = reply?;
-            if reply
-                .properties
-                .correlation_id()
-                .as_ref()
-                .is_some_and(|v| v.as_str() == id)
-            {
-                return Ok(serde_json::from_slice(&reply.data)?);
+        let bytes = receive.await.context("Chat reply consumer closed")?;
+        Ok(serde_json::from_slice(&bytes)?)
+    }
+}
+
+impl Broker {
+    pub fn new() -> (Self, watch::Sender<Option<Arc<RpcSession>>>) {
+        let (tx, session) = watch::channel(None);
+        (Self { session }, tx)
+    }
+
+    pub fn connected(&self) -> bool {
+        self.session
+            .borrow()
+            .as_ref()
+            .is_some_and(|s| s.channel.status().connected())
+    }
+
+    pub async fn call(&self, key: &str, payload: Value, timeout: Duration) -> Result<Value> {
+        let mut sessions = self.session.clone();
+        let session = sessions
+            .borrow_and_update()
+            .clone()
+            .context("RabbitMQ is unavailable")?;
+        tokio::select! {
+            reply = tokio::time::timeout(timeout, session.request(key, payload, timeout)) => {
+                reply.context("Chat request timed out")?
             }
+            _ = sessions.changed() => bail!("Chat reply consumer closed"),
         }
-        bail!("Chat reply consumer closed")
     }
 
     pub async fn result(&self, key: &str, payload: Value) -> Result<Value> {
@@ -126,8 +169,8 @@ pub fn chat_result(reply: &Value) -> Result<Value> {
     Ok(reply["result"].clone())
 }
 
-pub async fn connect(url: &str) -> Result<Arc<Connection>> {
-    let conn = Arc::new(Connection::connect(url, ConnectionProperties::default()).await?);
+pub async fn connect(url: &str) -> Result<Connection> {
+    let conn = Connection::connect(url, ConnectionProperties::default()).await?;
     let channel = conn.create_channel().await?;
     for exchange in ["bot.commands", "chat.events"] {
         channel

@@ -1,5 +1,5 @@
 use crate::{
-    broker::{self, Broker},
+    broker::{self, Broker, RpcSession},
     queue,
     store::formatted_message,
 };
@@ -20,34 +20,67 @@ const EVENTS: [(&str, &str, &str); 3] = [
 pub async fn supervise(
     url: String,
     broker: Broker,
-    tx: watch::Sender<Option<Arc<Connection>>>,
+    tx: watch::Sender<Option<Arc<RpcSession>>>,
     db: PgPool,
     mut stop: watch::Receiver<bool>,
 ) {
     while !*stop.borrow() {
         let connected = async {
             let conn = broker::connect(&url).await?;
-            tx.send_replace(Some(conn.clone()));
+            let (session, replies) = RpcSession::open(&conn).await?;
+            tx.send_replace(Some(session.clone()));
             let subs = EVENTS.into_iter().map(|(key, suffix, kind)| {
-                consume(conn.clone(), key, suffix, kind, db.clone(), broker.clone())
+                supervise_subscription(&conn, key, suffix, kind, &db, &broker)
             });
-            futures_util::future::try_join_all(subs).await?;
+            tokio::try_join!(
+                session.dispatch(replies),
+                futures_util::future::try_join_all(subs)
+            )?;
             Ok::<_, anyhow::Error>(())
         };
-        tokio::select! {res=connected=>{if let Err(e)=res{crate::logs::event("error","ChatBridge",json!(e.to_string()));}},_=stop.changed()=>break}
+        tokio::select! {
+            res = connected => {
+                if let Err(e) = res {
+                    crate::logs::event("error", "ChatBridge", json!(format!("{e:#}")));
+                }
+            }
+            _ = stop.changed() => break,
+        }
         tx.send_replace(None);
         tokio::select! {_=tokio::time::sleep(Duration::from_secs(2))=>{},_=stop.changed()=>break}
     }
     tx.send_replace(None);
 }
 
-async fn consume(
-    conn: Arc<Connection>,
+async fn supervise_subscription(
+    conn: &Connection,
     key: &str,
     suffix: &str,
     kind: &str,
-    db: PgPool,
-    broker: Broker,
+    db: &PgPool,
+    broker: &Broker,
+) -> Result<()> {
+    loop {
+        let result = consume(conn, key, suffix, kind, db, broker)
+            .await
+            .with_context(|| format!("Chat event subscription {key}"));
+        if !conn.status().connected() {
+            return result;
+        }
+        if let Err(e) = result {
+            crate::logs::event("error", "ChatBridge", json!(format!("{e:#}")));
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+}
+
+async fn consume(
+    conn: &Connection,
+    key: &str,
+    suffix: &str,
+    kind: &str,
+    db: &PgPool,
+    broker: &Broker,
 ) -> Result<()> {
     let chan = conn.create_channel().await?;
     chan.basic_qos(1, Default::default()).await?;
@@ -73,7 +106,8 @@ async fn consume(
         .basic_consume(&queue, "", Default::default(), FieldTable::default())
         .await?;
     while let Some(message) = stream.next().await {
-        let delivery = message?;
+        let delivery =
+            message.with_context(|| format!("Reading {key} on channel {}", chan.id()))?;
         let bytes = &delivery.data;
         let parsed = serde_json::from_slice::<Value>(bytes);
         let event = match parsed {
@@ -91,7 +125,7 @@ async fn consume(
             .message_id()
             .as_ref()
             .map(|s| s.as_str().to_owned());
-        match record(&db, &broker, kind, &event, metadata.as_deref()).await {
+        match record(db, broker, kind, &event, metadata.as_deref()).await {
             Ok(()) => {
                 delivery.ack(Default::default()).await?;
             }
@@ -107,7 +141,7 @@ async fn consume(
             }
         }
     }
-    anyhow::bail!("Chat subscription closed")
+    anyhow::bail!("Chat subscription on channel {} closed", chan.id())
 }
 
 async fn record(
