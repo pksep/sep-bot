@@ -59,7 +59,7 @@ chat_server → Kafka topic → chat-bot (consume)
 
 ### Вариант 3: RabbitMQ
 
-Два exchange: `chat.events` (Pub/Sub) и `bot.commands` (RPC через reply queue). Библиотека `@golevelup/nestjs-rabbitmq` нативно поддерживает оба паттерна.
+Два exchange: `chat.events` (Pub/Sub) и `bot.commands` (RPC через reply queue). Шлюз использует оба режима обмена через библиотеку lapin.
 
 ```
 chat-bot ──RPC──→ RabbitMQ ──→ chat_server (обрабатывает, возвращает результат)
@@ -99,7 +99,6 @@ chat_server ──Pub/Sub──→ RabbitMQ ──→ chat-bot (получает
   - Слабая связанность: оба сервиса зависят только от RabbitMQ, а не друг от друга
   - Отказоустойчивость: если `chat_server` перезапускается, команды ботов буферизируются в очереди
   - Единая точка конфигурации — одна переменная `RABBITMQ_URL` вместо URL + API key + JWT
-  - `@golevelup/nestjs-rabbitmq` интегрируется с NestJS декораторами (`@RabbitRPC`, `@RabbitSubscribe`)
 
 * **Последствия:**
   - В `chat_server` добавлен модуль `rabbitmq/` — обработчик команд (`BotCommandsHandler`) и публикатор событий (`ChatEventsPublisher`)
@@ -169,7 +168,6 @@ chat_server ──Pub/Sub──→ RabbitMQ ──→ chat-bot (получает
 
 ## Дополнительные материалы
 
-- [@golevelup/nestjs-rabbitmq](https://github.com/golevelup/nestjs/tree/master/packages/rabbitmq) — NestJS интеграция
 - [RabbitMQ RPC Tutorial](https://www.rabbitmq.com/tutorials/tutorial-six-javascript) — паттерн запрос-ответ
 - [Telegram Bot API](https://core.telegram.org/bots/api) — референсный API
 - [Руководство по тестированию](./0002-testing-guide.md) — функциональное и нагрузочное тестирование
@@ -190,127 +188,12 @@ chat_server ──Pub/Sub──→ RabbitMQ ──→ chat-bot (получает
 
 **Сервис НЕ хранит** сообщения, пользователей или топики. Все данные чата живут в `chat_server`. Здесь хранятся только: боты (`bots`), обновления (`updates`).
 
-### A.2. Карта модулей — что за что отвечает
+### A.2. Где находится код
 
-```
-src/modules/
-│
-├── chat-bridge/          ★ ЯДРО — коммуникация с chat_server
-│   ├── chat-bridge.service.ts
-│   │   ├── @RabbitSubscribe    → получает события (message.new/edit/delete)
-│   │   ├── amqp.request()      → RPC-команды (sendMessage, createBotUser...)
-│   │   ├── topicBotRegistry    → Map: topicId → Set<botId>
-│   │   ├── botChatUserMap      → Map: botId → chatUserId (UUID)
-│   │   └── dispatchToBot()     → фильтрует + EventEmitter.emit('bot.update')
-│   ├── chat-bridge.module.ts   → @Global(), RabbitMQ config
-│   └── rabbitmq.constants.ts   → КОНТРАКТ с chat_server (exchanges, routing keys)
-│
-├── bots/                 Управление реестром ботов
-│   ├── bots.service.ts
-│   │   ├── createBot()         → RPC: создаёт User(isBot) в chat_server → шифрует токен
-│   │   ├── verifyToken()       → SHA-256 hash lookup → используется в BotApiAuthGuard
-│   │   ├── onModuleInit()      → загружает всех ботов в bridge registry при старте
-│   │   ├── encryptToken()      → AES-256-GCM шифрование
-│   │   └── findOwnedBot()     → DRY проверка владельца
-│   ├── model/bots.model.ts     → Sequelize модель + BotCreationAttributes
-│   └── bots.controller.ts      → REST для владельцев ботов (JWT auth)
-│
-├── bot-api/              Telegram-style HTTP API для ботов
-│   ├── bot-api.controller.ts   → POST /bot{token}/sendMessage, getUpdates, ...
-│   ├── bot-api.service.ts      → проксирует через ChatBridgeService
-│   ├── guards/bot-api-auth.guard.ts → извлекает token из URL → verifyToken
-│   └── decorators/bot.decorator.ts  → @CurrentBot() параметр
-│
-├── updates/              Очередь обновлений
-│   ├── updates.service.ts
-│   │   ├── @OnEvent('bot.update') → создаёт Update в БД
-│   │   └── getUpdates()         → long polling с таймаутом
-│   └── model/updates.model.ts  → bigint PK, JSONB payload
-│
-└── webhooks/             Доставка webhook'ов (BullMQ)
-    ├── webhooks.service.ts      → enqueueDelivery() → BullMQ queue
-    └── webhooks.processor.ts    → Worker: защищённый HTTPS POST + exponential retry
-```
+- `src/api.rs` принимает запросы ботов. `src/management.rs` и `src/auth.rs` проверяют доступ владельцев и обслуживают управление ботами.
+- `src/broker.rs` передаёт команды чат-серверу. `src/events.rs` обрабатывает события чатов и сохраняет обновления.
+- `src/store.rs` и SQL-миграции в `migrations/` определяют хранение данных. История уже применённых миграций использует существующие идентификаторы и таблицу `SequelizeMeta`.
+- `src/queue.rs` и `src/webhook.rs` доставляют уведомления. Запись обновления и постановка в таблицу `sep_bot_outbox` выполняются в одной транзакции. После записи задания в Redis обработчик очереди выполняет доставку с повторами. Существующие очереди сохраняют формат BullMQ 5.70.1.
+- `src/storage.rs` обслуживает прямую загрузку файлов. `src/ui.rs` выдаёт документацию и панель очередей.
 
-### A.3. Жизненный цикл запроса — пошагово
-
-#### Бот отправляет сообщение:
-```
-1. HTTP POST /api/bot1:abc.../sendMessage { chat_id: "uuid", text: "hello" }
-2. BotApiAuthGuard:
-   - regex: достаёт "1:abc..." из URL
-   - SHA-256("1:abc...") → ищет в bots.api_token_hash
-   - если нашёл + isActive → req.bot = bot
-3. BotApiController.sendMessage(@CurrentBot() bot, @Body() body)
-4. BotApiService.sendMessage(bot, body)
-5. ChatBridgeService.sendMessage(bot.id, topicId, text)
-   - Берёт chatUserId из botChatUserMap
-   - amqp.request('bot.commands', 'bot.send_message', { senderUserId, topicId, text })
-                    │
-                    ▼  RabbitMQ
-6. chat_server: BotCommandsHandler.handleSendMessage()
-   - MessagesService.create(senderUserId, dto) → INSERT в БД
-   - MessagesGateway.broadcastMessageChange(NEW) → WS + RabbitMQ
-   - return { ok: true, result: message }
-                    │
-                    ▼  RPC reply
-7. ChatBridgeService получает ответ
-8. BotApiService.formatMessage(result) → Telegram-style JSON
-9. HTTP 200: { ok: true, result: { message_id, chat, date, text } }
-```
-
-#### Пользователь пишет → бот получает update:
-```
-1. User → WS → MessagesGateway → MessagesService.create()
-2. broadcastMessageChange(NEW, topicId, message)
-3. ChatEventsPublisher.publishMessageNew() → RabbitMQ 'chat.events' / 'message.new'
-                    │
-                    ▼  RabbitMQ
-4. ChatBridgeService.handleMessageNew() (@RabbitSubscribe)
-5. dispatchToBot(topicId, message, 'message'):
-   - Пропускает системные? → да → return
-   - Отправитель = бот? → да → return (анти-петля)
-   - topicBotRegistry.get(topicId) → Set<botId>
-   - Для каждого botId:
-     EventEmitter.emit('bot.update', { botId, type: 'message', payload })
-                    │
-                    ▼  In-process EventEmitter
-6. UpdatesService.handleBotUpdate() (@OnEvent)
-   - INSERT Update в БД
-   - WebhooksService.enqueueDelivery() → BullMQ (если webhook настроен)
-7. Developer → POST /getUpdates → long polling → ← updates
-```
-
-### A.4. Важные нюансы при поддержке
-
-**Контракт `rabbitmq.constants.ts`** — ДУБЛИРУЕТСЯ в двух проектах:
-- `chat_server/src/modules/rabbitmq/rabbitmq.constants.ts`
-- `chat-bot/src/modules/chat-bridge/rabbitmq.constants.ts`
-
-> При изменении routing key, exchange name или queue — менять в ОБОИХ файлах.
-
-**topicBotRegistry** — in-memory Map. Данные загружаются при старте (`onModuleInit`) через RPC `bot.get_user_topics`. Если бот добавлен в новый топик через UI чата, нужен механизм обновления (пока не реализован — топик появится после перезагрузки `chat-bot`).
-
-**Шифрование токенов** — ключ `BOT_TOKEN_ENCRYPTION_KEY` должен быть одинаковым между деплоями. Если потерять ключ, все существующие токены невозможно расшифровать (но верификация по SHA-256 хешу продолжит работать).
-
-**Long polling** — текущая реализация poll-каждую-секунду в цикле. При высокой нагрузке рассмотреть переход на Postgres LISTEN/NOTIFY или Redis pub/sub для real-time уведомлений.
-
-**Безопасность webhook URL** — `setWebhook` принимает только HTTPS URL и до сохранения проверяет все DNS-адреса назначения. Loopback, private, link-local и зарезервированные сети запрещены. При каждой доставке адрес проверяется повторно и запрос закрепляется за проверенным IP, поэтому DNS rebinding не позволяет обратиться во внутреннюю сеть. Redirect-ответы не выполняются; действуют таймаут 10 секунд, лимит исходящего payload 1 МБ и лимит ответа 64 КБ. Успешной считается только доставка с HTTP-статусом `2xx`.
-
-### A.5. Частые сценарии поддержки
-
-| Задача | Где смотреть |
-|--------|-------------|
-| Бот не получает сообщения | RabbitMQ UI → очереди, chat.events binding. `topicBotRegistry` — бот в нужном топике? |
-| Бот не может отправить | RabbitMQ UI → bot.commands queue. chat_server логи. |
-| Токен не работает | `SELECT * FROM bots WHERE api_token_hash = SHA256(token)` + проверить `is_active` |
-| Добавить новый RPC-метод | 1) routing key в constants (оба проекта) 2) handler в chat_server 3) метод в ChatBridgeService |
-| Webhook не доставляется | BullMQ dashboard (`/queues`), логи WebhookProcessor |
-
-## Реализация шлюза на Rust
-
-Существующие клиенты продолжают использовать `/api/bot{token}/...` и `/api/bots`. Рабочий образ запускает один процесс `sep-bot`. Он принимает HTTP-запросы, подписывается на три очереди событий чата и обрабатывает доставку уведомлений. Внешние команды и ответы чат-сервера проходят через прежние обменники RabbitMQ.
-
-Обе версии читают таблицы `bots`, `updates` и историю миграций `SequelizeMeta`. Хеш токена, формат шифрования и тип идентификатора обновления в ответе сохранены. Новая версия записывает полученное событие и задание уведомления одной транзакцией PostgreSQL. Таблица `sep_bot_receipts` отмечает доставленные события, `sep_bot_outbox` хранит задания до записи в Redis. Обработчики используют формат BullMQ 5.70.1 из исходного lock-файла. Сценарии обмена заданиями проверяются в обоих направлениях.
-
-Для возврата к предыдущему образу сохраните те же параметры PostgreSQL, Redis, RabbitMQ, подписи и шифрования. Перед остановкой последнего процесса Rust дождитесь пустой `sep_bot_outbox`. После переключения проверьте `/api/health/ready`, запрос `getMe` с существующим токеном и доставку очередного обновления. Миграция вниз для переключения приложения не требуется.
+При изменении обменников, очередей и ключей маршрутизации проверьте соответствующие обработчики у чат-сервера.

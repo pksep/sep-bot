@@ -15,7 +15,7 @@ docker ps --format "table {{.Names}}\t{{.Status}}"
 # minio-local      Up
 
 # Запустить сервис
-bun run start:dev
+SEP_BOT_ENV=development cargo run --locked -- serve
 # → Server running on port: 3001
 ```
 
@@ -269,48 +269,9 @@ curl -s -X POST http://localhost:3001/api/bots/1/activate | jq .
 
 ---
 
-## Шаг 9: Тестирование с SDK (@pksep/bot-api)
+## Проверка из браузера
 
-```bash
-mkdir test-bot && cd test-bot
-bun init -y
-bun add @pksep/bot-api
-```
-
-`index.ts`:
-```typescript
-import { SepBot } from '@pksep/bot-api';
-
-const bot = new SepBot(
-  process.env.BOT_TOKEN!,
-  'http://localhost:3001/api',
-  { polling: true }
-);
-
-bot.on('message', async (msg) => {
-  console.log(`[${msg.chat.id}] ${msg.from?.first_name}: ${msg.text}`);
-
-  if (msg.text === '/ping') {
-    await bot.sendMessage(msg.chat.id, '🏓 Pong!');
-  }
-
-  if (msg.text === '/me') {
-    const me = await bot.getMe();
-    await bot.sendMessage(msg.chat.id, `Я — ${me.first_name} (@${me.username})`);
-  }
-});
-
-bot.on('error', (err) => console.error('Error:', err));
-bot.on('polling_error', (err) => console.error('Polling error:', err));
-
-console.log('Bot started, listening for updates...');
-```
-
-```bash
-BOT_TOKEN="1:твой-токен" bun run index.ts
-```
-
----
+Откройте `/bot-tester.html` на запущенном шлюзе и укажите токен тестового бота. Проверьте получение карточки бота, отправку сообщения в тестовый чат и выдачу обновления в интерфейсе.
 
 ## Тестирование ошибок
 
@@ -404,13 +365,6 @@ echo -e "\n✅ Smoke test завершён"
 
 ---
 
-## Нагрузочное тестирование (k6)
+## Нагрузочное тестирование
 
-```bash
-bun run test:k6
-```
-
-Или вручную:
-```bash
-k6 run --vus 10 --duration 30s src/tests/k6/k6.test.ts
-```
+Сценарии k6 описаны в [руководстве](decisions/0002-testing-guide.md).

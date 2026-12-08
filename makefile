@@ -1,68 +1,42 @@
 BRANCH ?= main
 COMMAND ?= undefined
 PROFILE ?= local-db
+COMPOSE_TEST = docker compose -f tests/compose.yml
 
-.PHONY: git deploy down clean command network start-all server initialization down-test deploy-test minio-up minio-network minio-down
+.PHONY: ci build initialization lint test test-up test-down server migrate
 
-ci:
-	make git
-	@echo "Starting install process..."
-	bun install
-	@echo "Starting build process..."
-	bun run build:lib
-	@echo "Starting nest build process..."
-	nest build
-	@echo "Starting migration process..."
-	bun run migrate:up
-	@echo "Starting restart process..."
-	pm2 restart instance1
-	@echo "CI completed successfully"
+build initialization:
+	cargo build --locked --release
 
-deploy:
-	@echo "Starting deployment process..."
-	@make down
-	@make clean
-	@make network
-	@make git
-	@make initialization
-	@make server
-	@if [ "$(PROFILE)" = "local-db" ]; then \
-		bun run migrate:up; \
-	else \
-		docker exec -it sep-erp_app_instance1_1 bun run migrate:up; \
-	fi
-	@echo "Deployment completed successfully"
+lint:
+	cargo fmt --all -- --check
+	cargo clippy --locked --all-targets -j 2 -- -D warnings
 
-deploy-test:
-	@echo "Starting deployment process..."
-	@make down-test
-	@make clean
-	@make network
-	@make git
-	@make initialization
-	@make server-test
-		docker exec -it sep-erp-test_app_test_1 bun run migrate:up;
-	@echo "Deployment completed successfully"
+ci: lint test
 
-initialization:
-	@echo "Install process started"; \
-    bun install && bun run actual:dist;
+run:
+	cargo run --locked -- serve
 
-start-all:
-	@echo "Starting deployment process..."
-	@make down
-	@make clean
-	@make network
-	@make git
-	@make initialization
-	@make minio-up
-	@make server
-	@if [ "$(PROFILE)" = "local-db" ]; then \
-		bun run migrate:up; \
-	else \
-		docker exec -it sep-erp_app_instance1_1 bun run migrate:up; \
-	fi
-	@echo "Deployment completed successfully"
+migrate:
+	cargo run --locked -- migrate up
+
+test-up:
+	$(COMPOSE_TEST) up -d --build --wait
+	curl --retry 30 --retry-all-errors --retry-delay 1 -fsS http://127.0.0.1:53148/api/health
+
+test: test-up
+	set -a; . ./tests/fixture.env; set +a; cargo test --locked -j 2 --no-fail-fast -- --test-threads=1
+
+test-down:
+	$(COMPOSE_TEST) down
+
+.PHONY: run deploy deploy-test start-all server-test down down-test clean network minio-up minio-down minio-network git command help
+
+deploy: server
+
+deploy-test: server-test
+
+start-all: minio-up server
 
 server:
 	@echo "Building and starting server container..."
@@ -147,45 +121,4 @@ command:
 	fi
 
 help:
-	@echo ""
-	@echo "📘 Добро пожаловать в Makefile справку проекта sep_erp_server!"
-	@echo "-------------------------------------------------------------"
-	@echo ""
-	@echo "⚙️  ДОСТУПНЫЕ ПЕРЕМЕННЫЕ:"
-	@echo "BRANCH=...           — указывает ветку Git (по умолчанию: main)"
-	@echo "PROFILE=local-db/app — режим запуска (по умолчанию: local-db)"
-	@echo "COMMAND='...'        — команда, которую нужно выполнить в контейнере"
-	@echo ""
-	@echo "🚀 ОСНОВНЫЕ КОМАНДЫ:"
-	@echo "make deploy [BRANCH=n] [PROFILE=...]   — Полный деплой сервера"
-	@echo "make start-all [BRANCH=n]             — Полный цикл: очистка, обновление, запуск всех сервисов"
-	@echo "make server                           — Запуск сервера с текущим профилем ($(PROFILE))"
-	@echo "make server-test                      — Запуск тестовой версии сервера"
-	@echo "make down                             — Остановка и удаление основных контейнеров"
-	@echo "make down-test                        — Остановка и удаление тестовой среды"
-	@echo "make network                          — Создание сетей для взаимодействия контейнеров"
-	@echo "make clean                            — Чистка неиспользуемых данных Docker"
-	@echo "make git                              — Обновление кода из указанной ветки ($(BRANCH))"
-	@echo "make initialization                   — Установка зависимостей и сборка"
-	@echo "make command COMMAND='...'            — Выполнить команду в контейнере"
-	@echo ""
-	@echo "📂 РАБОТА С БАЗОЙ ДАННЫХ:"
-	@echo "- Чтобы использовать дамп базы данных при запуске Docker-БД,"
-	@echo "  положите файл .sql в директорию ./dump."
-	@echo "- Чтобы обновить дамп: остановите контейнер, удалите старые данные,"
-	@echo "  замените дамп и перезапустите контейнер."
-	@echo ""
-	@echo "🐧 ВНИМАНИЕ: Linux / PostgreSQL:"
-	@echo "- Для подключения контейнеров к локальной БД требуется настройка pg_hba.conf"
-	@echo "- Разрешите подключение с IP-сети Docker, например:"
-	@echo "    host    all    all    172.16.0.0/12    md5"
-	@echo "- Также разрешите внешние подключения в postgresql.conf:"
-	@echo "    listen_addresses = '*'"
-	@echo "- Перезапустите PostgreSQL после изменений:"
-	@echo "    sudo systemctl restart postgresql"
-	@echo ""
-	@echo "📌 ПРИМЕР ИСПОЛЬЗОВАНИЯ:"
-	@echo "make deploy BRANCH=dev PROFILE=app"
-	@echo "make command COMMAND='npm run seed'"
-	@echo "make start-all BRANCH=canary"
-	@echo ""
+	@echo "make build | run | lint | test | test-down | deploy | deploy-test"
