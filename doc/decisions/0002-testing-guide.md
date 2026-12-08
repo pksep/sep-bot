@@ -2,96 +2,15 @@
 
 ## 1. Подготовка среды
 
-### 1.1. Инфраструктура (Docker Compose)
+Для автоматических тестов используйте изолированный стенд из раздела «Автоматические проверки». Для ручной проверки с чат-сервером укажите отдельную базу шлюза и адрес тестового брокера в `env/.development.env`. Команды запуска и параметры окружения приведены в [README](../../README.md).
 
-```bash
-# Поднять зависимости
-docker compose up -d postgres rabbitmq redis
+### Запуск
 
-# Убедиться что всё работает
-docker compose ps
+Для ручной проверки с рабочим чат-сервером настройте оба сервиса на один тестовый RabbitMQ. Шлюз применяет миграции при старте.
+
+```sh
+SEP_BOT_ENV=development cargo run --locked -- serve
 ```
-
-Минимальный `docker-compose.yml` для тестирования:
-
-```yaml
-services:
-  postgres:
-    image: postgres:16
-    environment:
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
-    ports:
-      - "5432:5432"
-    volumes:
-      - pgdata:/var/lib/postgresql/data
-
-  rabbitmq:
-    image: rabbitmq:3-management
-    ports:
-      - "5672:5672"    # AMQP
-      - "15672:15672"  # Management UI
-    environment:
-      RABBITMQ_DEFAULT_USER: guest
-      RABBITMQ_DEFAULT_PASS: guest
-
-  redis:
-    image: redis:7-alpine
-    ports:
-      - "6379:6379"
-
-volumes:
-  pgdata:
-```
-
-### 1.2. Базы данных
-
-```bash
-# Создать БД для chat-bot
-createdb -U postgres chat_bot
-
-# Создать БД для chat_server (если нет)
-createdb -U postgres chat_server
-```
-
-### 1.3. Environment
-
-```bash
-# chat-bot (скопировать и настроить)
-cp .env.example env/.development.env
-
-# Обязательные переменные:
-# RABBITMQ_URL=amqp://guest:guest@localhost:5672
-# BOT_TOKEN_ENCRYPTION_KEY=$(openssl rand -hex 32)
-# DATABASE_URL=postgres://postgres:postgres@localhost:5432/chat_bot
-
-# chat_server — добавить в свой env файл:
-# RABBITMQ_URL=amqp://guest:guest@localhost:5672
-```
-
-### 1.4. Миграции
-
-```bash
-# chat_server
-cd ../chat_server
-npm run migration -- --to up
-
-# chat-bot
-cd ../chat-bot
-npm run migration -- --to up
-```
-
-### 1.5. Запуск
-
-```bash
-# Терминал 1: chat_server
-cd ../chat_server && npm run start:dev
-
-# Терминал 2: chat-bot
-cd ../chat-bot && npm run start:dev
-```
-
----
 
 ## 2. Функциональное тестирование
 
@@ -243,7 +162,6 @@ curl -X POST http://localhost:3001/api/bot${BOT_TOKEN}/deleteWebhook
 ### 4.1. Инструменты
 
 - **[k6](https://k6.io/)** — рекомендуется, нативная поддержка HTTP, скрипты на JS
-- **[autocannon](https://github.com/mcollina/autocannon)** — простой HTTP бенчмарк из npm
 - **[wrk](https://github.com/wg/wrk)** — высокопроизводительный C-based бенчмарк
 
 ### 4.2. Установка k6
@@ -419,26 +337,9 @@ curl -s http://guest:guest@localhost:15672/api/queues | jq '.[].messages'
 # PostgreSQL — активные соединения
 psql -c "SELECT count(*) FROM pg_stat_activity WHERE datname='chat_bot';"
 
-# Node.js процесс
+# Процесс шлюза
 # Встроенный /health endpoint или process metrics
 ```
-
-### 4.8. Быстрый тест с autocannon
-
-```bash
-# Установка
-npm install -g autocannon
-
-# 10 секунд, 10 параллельных соединений
-autocannon \
-  -c 10 -d 10 \
-  -m POST \
-  -H "Content-Type=application/json" \
-  -b '{"chat_id":"<TOPIC_UUID>","text":"bench test"}' \
-  "http://localhost:3001/api/bot<TOKEN>/sendMessage"
-```
-
----
 
 ## 5. Отладка проблем
 
@@ -450,37 +351,20 @@ autocannon \
 | Updates дублируются | `topicBotRegistry` в ChatBridge | Бот зарегистрирован дважды |
 | Connection refused | docker compose ps | RabbitMQ/Postgres/Redis не запущен |
 
-## Сопоставление Node.js и Rust
+## Автоматические проверки
 
-Эталонная версия Node.js зафиксирована на `6c7884e677fe3403486fdaaaeec32a3599f095fb`. В `rust/tests/reference-cases.tsv` каждому сценарию Jest сопоставлено имя теста Cargo. В проверке участвуют две отдельные базы PostgreSQL, два виртуальных хоста RabbitMQ, отдельные базы Redis и два бакета MinIO. Роль чат-сервера в сравнении выполняет локальный обработчик RabbitMQ с фиксированными ответами.
+Из корня репозитория выполните `make test`. Для ручного запуска в оболочке sh используйте те же команды.
 
-Для нового стенда запустите из корня репозитория следующие команды. Каталог отчётов должен быть доступен для записи. Серверам достаточно тестовых значений из compose.
-
-```bash
-bun install --frozen-lockfile
-export COMPOSE_FILE=rust/tests/compose.yml
-export COMPOSE_PROFILES=servers
-export SEP_BOT_JEST_REPORT_DIR="$(mktemp -d)"
+```sh
+docker compose -f tests/compose.yml up -d --build --wait
+curl --retry 30 --retry-all-errors --retry-delay 1 -fsS http://127.0.0.1:53148/api/health
 set -a
-. rust/tests/fixture.env
+. ./tests/fixture.env
 set +a
-
-docker compose up -d db mq redis store
-docker compose exec -T db pg_isready -U postgres
-docker compose exec -T mq rabbitmq-diagnostics -q ping
-# Один раз для нового стенда, после готовности PostgreSQL и RabbitMQ
-docker compose exec -T db createdb -U postgres sep_bot_rust
-docker compose exec -T mq rabbitmqctl add_vhost sepbot_rust
-docker compose exec -T mq rabbitmqctl set_permissions -p sepbot_rust tester '.*' '.*' '.*'
-docker compose run --rm reference node -r ts-node/register/transpile-only -r tsconfig-paths/register src/scripts/migrations/umzug.ts --to=up
-docker compose up -d --build reference candidate
-
-docker compose run --rm reference node node_modules/jest/bin/jest.js --config jest.config.js --runInBand --forceExit --json --outputFile=/report/jest.json
-cargo test --locked --manifest-path rust/Cargo.toml -j 2 --no-fail-fast -- --include-ignored --test-threads=1 > "$SEP_BOT_JEST_REPORT_DIR/cargo.log"
-python rust/tests/verify-reference.py "$SEP_BOT_JEST_REPORT_DIR/jest.json" "$SEP_BOT_JEST_REPORT_DIR/cargo.log"
-node rust/tests/compare.cjs
-node rust/tests/storage.cjs
-node rust/tests/ui.cjs
+cargo test --locked -j 2 --no-fail-fast -- --test-threads=1
+docker compose -f tests/compose.yml down
 ```
 
-Проверка `compare.cjs` использует существующий клиент `@pksep/bot-api`. Она сверяет ответы HTTP, сообщения в RabbitMQ, поведение при замене токена, права владельца и результаты в PostgreSQL. Копию записи работающего бота читает и меняет сервер на другом языке. Проверка `storage.cjs` читает фактически загруженный объект и проверяет тип содержимого и хеш. Отдельный тест Cargo передаёт задание между двумя обработчиками и считает реальные повторные попытки в Redis.
+В PowerShell после запуска стенда загрузите переменные через `Get-Content tests/fixture.env | ForEach-Object { $kv = $_.Split('=', 2); [Environment]::SetEnvironmentVariable($kv[0], $kv[1], 'Process') }`, затем выполните ту же команду Cargo.
+
+Таблица `tests/reference-cases.tsv` связывает каждый из 57 исходных тестов с его проверкой на Rust. Первоначальные тесты сохранены в [истории Git](https://github.com/pksep/sep-bot/tree/6c7884e677fe3403486fdaaaeec32a3599f095fb/src). Для повторного сравнения обоих серверов используйте [зафиксированный стенд переноса](https://github.com/pksep/sep-bot/blob/4fb545170060bfb2e500eb0e15b71088bc689328/doc/decisions/0002-testing-guide.md) в отдельной рабочей копии. Текущий набор дополнительно проверяет очередь с тремя попытками доставки, содержимое загруженного файла в MinIO и ресурсы браузерного интерфейса.

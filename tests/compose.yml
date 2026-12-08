@@ -1,0 +1,59 @@
+name: sep-bot-native-test
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: sep_bot_test
+      POSTGRES_PASSWORD: testonly
+    ports: ["127.0.0.1:56347:5432"]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres", "-d", "sep_bot_test"]
+      interval: 2s
+      timeout: 3s
+      retries: 45
+  mq:
+    image: rabbitmq:4-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: tester
+      RABBITMQ_DEFAULT_PASS: testonly
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 10s
+      retries: 30
+  redis:
+    image: redis:7-alpine
+    ports: ["127.0.0.1:56379:6379"]
+  store:
+    image: quay.io/minio/minio:latest
+    command: server /data
+    environment:
+      MINIO_ROOT_USER: fixtureminio
+      MINIO_ROOT_PASSWORD: testonly-minio-local
+      MINIO_REGION_NAME: sep-1
+    ports: ["127.0.0.1:59047:9000"]
+  gateway:
+    build:
+      context: ..
+    depends_on:
+      db: {condition: service_healthy}
+      mq: {condition: service_healthy}
+      store: {condition: service_started}
+      redis: {condition: service_started}
+    restart: on-failure:5
+    environment:
+      APPLICATION_TYPE: test
+      ALLOWED_ORIGIN: "*"
+      JWT_SECRET: only-for-local-test
+      BOT_TOKEN_ENCRYPTION_KEY: cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd
+      MINIO_ROOT_USER: fixtureminio
+      MINIO_ROOT_PASSWORD: testonly-minio-local
+      MINIO_ENDPOINT: store
+      MINIO_PORT: 9000
+      MINIO_PATH_STYLE: "true"
+      MINIO_USE_SSL: "false"
+      MINIO_BUCKET_NAME: sep-bot-test
+      DATABASE_URL: postgres://postgres:testonly@db:5432/sep_bot_test
+      REDIS_URL: redis://redis:6379/1
+      RABBITMQ_URL: amqp://tester:testonly@mq:5672
+    ports: ["127.0.0.1:53148:3001"]

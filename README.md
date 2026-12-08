@@ -16,56 +16,25 @@
 - **Внутрь** (к chat_server): RabbitMQ, exchanges `chat.events` (pub/sub) и `bot.commands` (RPC).
 - Полная архитектура — в [`../ARCHITECTURE.md`](../ARCHITECTURE.md).
 
-Связанные пакеты: **`@pksep/bot-api`** (SDK, npm) и **`@pksep/contracts`** (общие типы/константы шины, npm).
+Связанные пакеты: **`@pksep/bot-api`** (клиентская библиотека) и **`@pksep/contracts`** (общие типы и константы шины).
 
-## Стек
+## Запуск сервера
 
-Рабочий образ запускает один процесс Rust. Он принимает запросы ботов, обменивается сообщениями с чат-сервером через RabbitMQ и доставляет уведомления из очереди Redis. Исходная реализация на Node.js и её тесты доступны для проверки совместимости.
+Для сборки из исходников нужны Rust с Cargo, CMake, компилятор C/C++ и tar. Сервер использует PostgreSQL для хранения ботов и обновлений, RabbitMQ для связи с чат-сервером и Redis для доставки уведомлений. Прямая загрузка файлов использует MinIO.
 
-## Требования
+Скопируйте `env/.development.env.example` в `env/.development.env`. Укажите адреса своей инфраструктуры, `JWT_SECRET` для проверки владельца бота и `BOT_TOKEN_ENCRYPTION_KEY` из 32 байт в шестнадцатеричной записи. При `SEP_BOT_ENV=development` сервер загрузит этот файл. Переменные процесса имеют приоритет.
 
-- Для сборки сервера нужен Rust и Cargo. Для исходных тестов нужны Node.js и зависимости из `bun.lock`.
-- **PostgreSQL** — отдельная БД для sep-bot (таблицы `bots`, `updates`)
-- **RabbitMQ** — тот же брокер, что у chat_server (обязательно)
-- **Redis** — для очереди доставки webhook
-
-## Переменные окружения
-
-Источник истины — `env/.development.env.example`. Файл кладётся в `env/.${NODE_ENV}.env`
-(`env/.production.env` для прода).
-
-| Переменная | Назначение |
-|---|---|
-| `PORT` | Порт HTTP API/Swagger. **В контейнере = 5000** (см. `EXPOSE`), локально `3001` |
-| `NODE_ENV` | `production` / `development` |
-| `ALLOWED_ORIGIN` | CORS-origin (`*` или список) |
-| `DATABASE_URL` | Postgres **собственной** БД sep-bot (`postgres://user:pass@host:5432/sep_bot`) |
-| `CONNECT_TIMEOUT` / `DB_POOL_LIMIT` | Таймаут БД / размер пула |
-| `RABBITMQ_URL` | **Общий** брокер с chat_server (`amqp://user:pass@rabbitmq:5672`) — обязателен |
-| `REDIS_URL` | Redis для BullMQ (`redis://redis:6379`) |
-| `JWT_SECRET` | Проверка JWT владельца бота (для `BotsController`); обычно общий с chat_server |
-| `BOT_TOKEN_ENCRYPTION_KEY` | 32 байта в hex (AES-256-GCM для шифрования api-токенов ботов) |
-| `MINIO_DISABLED` | `true` — s3 не нужен (presigned-URL выдаёт chat_server по RPC) |
-| `RUN_DB_SETUP` | ⚠️ `true` — **пересоздаёт БД** при старте (см. ниже). В проде держать `false` |
-| `INIT_SEP` | Сидирование при первом старте |
-
-## Локальный запуск
-
-Из корня репозитория поднимите зависимости и заполните `env/.development.env` по примеру из `env/`.
-
-```bash
-docker compose up -d
-NODE_ENV=development cargo run --locked --manifest-path rust/Cargo.toml -- serve
+```sh
+SEP_BOT_ENV=development cargo run --locked -- serve
 ```
 
-Собранный контейнер включает страницы документации и управления очередью. При запуске из исходников файлы браузерного интерфейса берутся из установленных по `bun.lock` пакетов. Для исходной версии доступны `bun install --frozen-lockfile` и `bun run start:dev`.
-
-Swagger (Telegram-style методы и CRUD ботов): **`http://localhost:3001/api/docs`**.
+По умолчанию сервер слушает порт 3001. Проверка состояния доступна по `/api/health`, описание API по `/api/docs`, панель очереди по `/api/queues`, тестовый клиент по `/bot-tester.html`. При сборке Cargo распаковывает готовые браузерные ресурсы из `assets/browser.tar.gz`. Docker включает их в образ. В архиве находятся Swagger UI 5.17.14 и Bull Board UI 6.20.3 с лицензиями.
 
 ## Сборка
 
-```bash
-cargo build --locked --release --manifest-path rust/Cargo.toml
+```sh
+cargo build --release --locked
+docker build -t sep-bot .
 ```
 
 ## Миграции
@@ -97,7 +66,6 @@ docker push <registry>/sep-bot:<tag>
 зашивать секреты в образ, а прокидывать env из `Secret` (см. ниже) — тогда `ENV_FILE` можно оставить
 шаблоном-плейсхолдером.
 
-> ✅ Зависимости тянутся из npm (`@pksep/contracts` — из реестра), `../contracts` для сборки образа не нужен.
 
 ## 2. Инфраструктура
 
@@ -117,7 +85,7 @@ helm upgrade --install sep-infra ./kuber/infra -n sep --create-namespace \
 ```bash
 kubectl -n sep create secret generic sep-bot-env \
   --from-literal=PORT=5000 \
-  --from-literal=NODE_ENV=production \
+  --from-literal=SEP_BOT_ENV=production \
   --from-literal=DATABASE_URL='postgres://user:pass@postgres:5432/sep_bot' \
   --from-literal=RABBITMQ_URL='amqp://user:pass@rabbitmq:5672' \
   --from-literal=REDIS_URL='redis://redis:6379' \
@@ -195,10 +163,14 @@ kubectl -n sep rollout status deploy/sep-bot
 который по SSH (`DEV_SSH_*` secrets) разворачивает образ на dev-хосте. Для k8s-пайплайна замените этот
 шаг на `docker build/push` + `kubectl apply`/`helm upgrade` из разделов выше.
 
-## Тесты и линт
+Команды `make deploy` и `make deploy-test` используют файлы Docker Compose и переменные, предоставленные окружением развёртывания.
 
-```bash
-bun run test          # все тесты (jest)
-bun run test:unit
-bun run lint          # eslint --fix
+## Проверки
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --locked --all-targets -- -D warnings
+make test
 ```
+
+Полный прогон поднимает отдельные PostgreSQL, RabbitMQ, Redis, MinIO и Rust-сервер. Инструкции для запуска без Make и для сверки с исходными 57 сценариями находятся в [руководстве по тестированию](doc/decisions/0002-testing-guide.md).
