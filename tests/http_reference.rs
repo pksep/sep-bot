@@ -165,3 +165,77 @@ async fn uploaded_object_retains_its_bytes_type_and_hash() {
     );
     assert_eq!(object.bytes().await.unwrap().as_ref(), bytes.as_slice());
 }
+
+#[tokio::test]
+async fn setting_commands_only_writes_a_changed_normalized_list() -> anyhow::Result<()> {
+    let (client, base) = fixture();
+    let raw = std::env::var("SEP_BOT_RUST_TEST_DB")?;
+    let url = reqwest::Url::parse(&raw)?;
+    anyhow::ensure!(
+        matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"))
+            && url.path() == "/sep_bot_test"
+    );
+    let db = sqlx::PgPool::connect(&raw).await?;
+    let user = uuid::Uuid::new_v4();
+    let token = user.simple().to_string();
+    let bot: i32 = sqlx::query_scalar(
+        "INSERT INTO bots(chat_user_id,owner_user_id,username,display_name,api_token,api_token_hash) VALUES ($1,$1,$2,'commands',$2,$3) RETURNING id"
+    ).bind(user).bind(&token).bind(sep_bot::tokens::hash(&token)).fetch_one(&db).await?;
+    let api = format!("{base}/api/bot{token}");
+    let set = |commands: Value| {
+        let request = client
+            .post(format!("{api}/setMyCommands"))
+            .json(&json!({"commands":commands}));
+        async move {
+            let response = request.send().await?;
+            anyhow::ensure!(response.status() == StatusCode::CREATED);
+            anyhow::ensure!(response.json::<Value>().await? == json!({"ok":true,"result":true}));
+            Ok::<_, anyhow::Error>(())
+        }
+    };
+    let state = || {
+        sqlx::query_as::<_, (String, Value)>("SELECT xmin::text,commands FROM bots WHERE id=$1")
+            .bind(bot)
+            .fetch_one(&db)
+    };
+
+    let canonical = json!([{"command":"/help","description":"Help"}]);
+    set(json!([{"command":"help","description":" Help "}])).await?;
+    let saved = state().await?;
+    assert_eq!(saved.1, canonical);
+    set(canonical).await?;
+    assert_eq!(state().await?, saved);
+
+    // Another writer clears the list after our request reads the previous version.
+    let mut writer = db.begin().await?;
+    let (writer_pid, version): (i32, String) = sqlx::query_as(
+        r#"UPDATE bots SET commands='[]',"updatedAt"=now() WHERE id=$1 RETURNING pg_backend_pid(),xmin::text"#
+    ).bind(bot).fetch_one(&mut *writer).await?;
+    let finish_writer = async {
+        tokio::time::timeout(Duration::from_secs(4), async {
+            loop {
+                let blocked: bool = sqlx::query_scalar("SELECT EXISTS (SELECT FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)))")
+                    .bind(writer_pid).fetch_one(&db).await?;
+                if blocked { break; }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            Ok::<_, sqlx::Error>(())
+        }).await??;
+        writer.commit().await?;
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::try_join!(set(json!([])), finish_writer)?;
+    assert_eq!(state().await?, (version, json!([])));
+    let read = client
+        .post(format!("{api}/getMyCommands"))
+        .send()
+        .await?
+        .json::<Value>()
+        .await?;
+    assert_eq!(read, json!({"ok":true,"result":[]}));
+    sqlx::query("DELETE FROM bots WHERE id=$1")
+        .bind(bot)
+        .execute(&db)
+        .await?;
+    Ok(())
+}
