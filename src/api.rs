@@ -233,11 +233,16 @@ async fn operation(app: &App, bot: &Bot, method: &str, b: &Value) -> Result<Valu
         }
         "setMyCommands" => {
             let normalized = store::commands(&b["commands"])?;
-            sqlx::query(r#"UPDATE bots SET commands=$2,"updatedAt"=now() WHERE id=$1"#)
+            if normalized != bot.commands {
+                sqlx::query(
+                    r#"UPDATE bots SET commands=$2,"updatedAt"=now()
+                       WHERE id=$1 AND commands IS DISTINCT FROM $2"#,
+                )
                 .bind(bot.id)
                 .bind(normalized)
                 .execute(&app.db)
                 .await?;
+            }
             Ok(json!(true))
         }
         "getMyCommands" => Ok(bot.commands.clone()),
